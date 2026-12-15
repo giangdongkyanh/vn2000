@@ -9,17 +9,22 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Bundle
 import android.text.InputType
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.ImageView
+import android.widget.PopupMenu
+import android.widget.ScrollView
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -27,6 +32,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import org.osmdroid.config.Configuration
 import org.osmdroid.events.MapEventsReceiver
+import org.osmdroid.tileprovider.tilesource.ITileSource
 import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.GeoPoint
@@ -48,29 +54,38 @@ class MainActivity : AppCompatActivity() {
 
     private var marker: Marker? = null
     private var lastPoint: GeoPoint? = null
-    private var satellite = false
     private var listener: LocationListener? = null
 
     private val locationManager by lazy { getSystemService(Context.LOCATION_SERVICE) as LocationManager }
     private val zone: Vn2000Zone get() = Vn2000.ZONES[spinner.selectedItemPosition]
 
-    // Ảnh vệ tinh Esri World Imagery (miễn phí cho mục đích cá nhân/phi thương mại, cần ghi nguồn)
-    private val esriSatellite = object : OnlineTileSourceBase(
-        "EsriWorldImagery", 0, 19, 256, ".jpg",
-        arrayOf("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/"),
-        "Esri, Maxar, Earthstar Geographics"
+    /** Nguồn tile của Esri (miễn phí cho mục đích cá nhân/phi thương mại, cần ghi nguồn) */
+    private class EsriSource(name: String, service: String, ext: String) : OnlineTileSourceBase(
+        name, 0, 19, 256, ext,
+        arrayOf("https://server.arcgisonline.com/ArcGIS/rest/services/$service/MapServer/tile/"),
+        "Esri, HERE, Garmin, Maxar, OpenStreetMap contributors"
     ) {
         override fun getTileURLString(pMapTileIndex: Long): String =
             baseUrl + MapTileIndex.getZoom(pMapTileIndex) + "/" +
                 MapTileIndex.getY(pMapTileIndex) + "/" + MapTileIndex.getX(pMapTileIndex)
     }
 
+    // Các lớp bản đồ nền, bấm nút để chuyển lần lượt
+    private val layers: List<Pair<String, ITileSource>> by lazy {
+        listOf(
+            "🗺 Bản đồ" to EsriSource("EsriStreet", "World_Street_Map", ".png"),
+            "🛰 Vệ tinh" to EsriSource("EsriImagery", "World_Imagery", ".jpg"),
+            "🌐 OSM" to TileSourceFactory.MAPNIK
+        )
+    }
+    private var layerIndex = 0
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         // Cấu hình osmdroid: user-agent + thư mục cache nằm trong bộ nhớ ứng dụng (không cần quyền lưu trữ)
         val cfg = Configuration.getInstance()
-        cfg.userAgentValue = packageName
+        cfg.userAgentValue = "VN2000App/1.0 (Android; $packageName)"
         val base = File(cacheDir, "osmdroid")
         cfg.osmdroidBasePath = base
         cfg.osmdroidTileCache = File(base, "tiles")
@@ -115,9 +130,26 @@ class MainActivity : AppCompatActivity() {
         // 2) Hàng nút: vị trí hiện tại + đổi lớp bản đồ
         val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val btnLoc = Button(this).apply { text = "📍 Vị trí của tôi"; setOnClickListener { requestLocation() } }
-        btnLayer = Button(this).apply { text = "🛰 Vệ tinh"; setOnClickListener { toggleLayer() } }
+        btnLayer = Button(this).apply { text = layers[0].first; setOnClickListener { toggleLayer() } }
+        val btnMenu = Button(this).apply {
+            text = "⋮"
+            setOnClickListener { v ->
+                PopupMenu(this@MainActivity, v).apply {
+                    menu.add(0, 1, 0, "Giới thiệu ứng dụng")
+                    menu.add(0, 2, 1, "Hướng dẫn sử dụng")
+                    setOnMenuItemClickListener { item ->
+                        when (item.itemId) {
+                            1 -> showAbout()
+                            2 -> showHelp()
+                        }
+                        true
+                    }
+                }.show()
+            }
+        }
         row1.addView(btnLoc, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         row1.addView(btnLayer, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        row1.addView(btnMenu, LinearLayout.LayoutParams(dp(52), WRAP_CONTENT))
         panel.addView(row1)
 
         // 3) Nhập X, Y VN2000 để hiện lên bản đồ
@@ -142,7 +174,7 @@ class MainActivity : AppCompatActivity() {
 
         // 5) Bản đồ
         map = MapView(this).apply {
-            setTileSource(TileSourceFactory.MAPNIK)
+            setTileSource(layers[0].second)
             setMultiTouchControls(true)
             controller.setZoom(14.0)
             controller.setCenter(GeoPoint(18.65, 105.77)) // vị trí mặc định (Hà Tĩnh)
@@ -210,9 +242,65 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun toggleLayer() {
-        satellite = !satellite
-        map.setTileSource(if (satellite) esriSatellite else TileSourceFactory.MAPNIK)
-        btnLayer.text = if (satellite) "🗺 Bản đồ" else "🛰 Vệ tinh"
+        layerIndex = (layerIndex + 1) % layers.size
+        map.setTileSource(layers[layerIndex].second)
+        btnLayer.text = layers[layerIndex].first
+    }
+
+    // ---------------- Giới thiệu / Hướng dẫn ----------------
+
+    private fun showAbout() {
+        val version = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { "1.0" }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(24), dp(16), dp(24), dp(8))
+        }
+        box.addView(ImageView(this).apply { setImageResource(R.drawable.logo_about) }, LinearLayout.LayoutParams(dp(72), dp(72)))
+        box.addView(TextView(this).apply {
+            text = "Tọa độ VN2000\nPhiên bản $version"
+            textSize = 18f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, dp(12))
+        })
+        box.addView(TextView(this).apply {
+            textSize = 14f
+            text = """
+                Ứng dụng đổi và hiển thị tọa độ giữa WGS84 (GPS) và hệ tọa độ quốc gia VN-2000.
+
+                Chức năng:
+                • Chọn hệ VN-2000 theo tỉnh (múi 3°) hoặc UTM 6°
+                • Lấy tọa độ VN-2000 tại vị trí hiện tại
+                • Chạm bản đồ để lấy tọa độ điểm bất kỳ
+                • Nhập X, Y VN-2000 để hiện điểm lên bản đồ
+
+                Độ chính xác: dùng bộ 7 tham số toàn quốc, sai số khoảng vài mét. Chỉ mang tính tham khảo, không dùng cho công tác trắc địa, địa chính chính xác hay mục đích pháp lý.
+
+                Dữ liệu bản đồ: Esri, HERE, Garmin, Maxar; © OpenStreetMap contributors. Thư viện bản đồ: osmdroid.
+            """.trimIndent()
+        })
+        AlertDialog.Builder(this)
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Đóng", null)
+            .show()
+    }
+
+    private fun showHelp() {
+        AlertDialog.Builder(this)
+            .setTitle("Hướng dẫn sử dụng")
+            .setMessage(
+                """
+                1. Chọn tỉnh/hệ tọa độ ở ô trên cùng (Hà Tĩnh: kinh tuyến trục 105°30').
+                2. Bấm "Vị trí của tôi" (cần bật GPS) để lấy tọa độ nơi bạn đang đứng.
+                3. Chạm vào bản đồ để lấy tọa độ của điểm đó.
+                4. Nhập X (Bắc) và Y (Đông) rồi bấm "Hiện" để xem điểm trên bản đồ.
+                5. Bấm nút lớp bản đồ để chuyển giữa Bản đồ, Vệ tinh và OSM.
+
+                X là hướng Bắc (khoảng 1–2 triệu mét), Y là hướng Đông (khoảng 500.000 m). Chạm giữ vào kết quả để sao chép.
+                """.trimIndent()
+            )
+            .setPositiveButton("Đóng", null)
+            .show()
     }
 
     // ---------------- Vị trí hiện tại ----------------
